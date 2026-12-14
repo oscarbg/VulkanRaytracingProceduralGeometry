@@ -30,8 +30,14 @@ struct PrimitiveInstanceConstantBuffer
 {
     uint32_t instanceIndex;
     uint32_t primitiveType; // Procedural primitive type
+    uint32_t primitiveCategory; // 0 = Triangle, 1 = Analytic, 2 = Volumetric, 3 = SDF
+    uint32_t padding;
+    //glm::vec2 padding;
+};
 
-    glm::vec2 padding;
+struct InstanceSBTReplacement {
+    PrimitiveConstantBuffer material;
+    PrimitiveInstanceConstantBuffer instance;
 };
 
 struct PrimitiveInstancePerFrameBuffer {

@@ -23,6 +23,9 @@
 #define WIDTH 1280
 #define HEIGHT 720
 //#define VSYNC
+int vsyncon = 0;
+extern "C" int useray = 0;
+
 
 uint32_t getMemoryType(VkPhysicalDeviceMemoryProperties& gpuMemProps, VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlags memoryProperties) {
     uint32_t memoryType = 0;
@@ -82,16 +85,16 @@ VkBool32 VKAPI_PTR debug_callback(
 }
 #endif
 
-int main(int argc, char**argv) {
+int main(int argc, char** argv) {
 
     CVulkanHelper::initVulkan();
 
     VkApplicationInfo appInfo = {};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.apiVersion = VK_API_VERSION_1_2;
-    appInfo.applicationVersion = VK_MAKE_VERSION(1,0,0);
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pApplicationName = "Something";
-    appInfo.engineVersion = VK_MAKE_VERSION(1,0,0);
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pEngineName = "Cool Engine";
 
     uint32_t instanceLayerCount;
@@ -109,10 +112,10 @@ int main(int argc, char**argv) {
 
     for (size_t layer_index = 0; layer_index < instanceLayerCount; ++layer_index) {
 
-        printf("Layer: %s, Spec Version: %d.%d.%d\n", instanceLayers[layer_index].layerName, 
-                                                      (instanceLayers[layer_index].specVersion >> 22) & 0x3ff,
-                                                      (instanceLayers[layer_index].specVersion >> 12) & 0x3ff,
-                                                      (instanceLayers[layer_index].specVersion >> 0) & 0xfff);
+        printf("Layer: %s, Spec Version: %d.%d.%d\n", instanceLayers[layer_index].layerName,
+            (instanceLayers[layer_index].specVersion >> 22) & 0x3ff,
+            (instanceLayers[layer_index].specVersion >> 12) & 0x3ff,
+            (instanceLayers[layer_index].specVersion >> 0) & 0xfff);
     }
 
 #ifdef WIN32
@@ -122,7 +125,7 @@ int main(int argc, char**argv) {
 #endif
 
 #ifdef _DEBUG
-   enabledExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    enabledExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 #endif
     //enabledExtensions.push_back(VK_EXT_DEBUG_REPORT_EXTENSION_NAME);
     enabledExtensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
@@ -131,7 +134,15 @@ int main(int argc, char**argv) {
 #ifdef _DEBUG
     enableValidationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
-    enableValidationLayers.push_back("VK_LAYER_LUNARG_monitor");
+    if (argc >= 2)
+        useray = atoi(argv[1]);
+
+    int fps = 0;
+    if (argc >= 5)
+        fps = atoi(argv[4]);
+    printf("showing fps: %d\n",fps);
+    if(fps)
+        enableValidationLayers.push_back("VK_LAYER_LUNARG_monitor");
 
     VkInstanceCreateInfo instanceInfo = {};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -171,8 +182,8 @@ int main(int argc, char**argv) {
     vkEnumeratePhysicalDevices(instance, &gpuCount, gpus.data());
 
     int gpuindex = 0;
-    if (argc == 2)
-        gpuindex=atoi(argv[1]);
+    if (argc >= 3)
+        gpuindex = atoi(argv[2]);
     gpu = gpus[gpuindex];
 
     uint32_t deviceLayerCount;
@@ -205,25 +216,45 @@ int main(int argc, char**argv) {
     activatedDeviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
     activatedDeviceExtensions.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
     activatedDeviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-    activatedDeviceExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+//#define USERAY
+//#ifdef USERAY
+    if(useray)
+        activatedDeviceExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+//#else
+    else
+        activatedDeviceExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+//#endif
     activatedDeviceExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
 
     VkDevice device;
 
-   // VkPhysicalDeviceDescriptorIndexingFeaturesEXT descriptorIndexingFeatures = {};
-   // descriptorIndexingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT;
+    // VkPhysicalDeviceDescriptorIndexingFeaturesEXT descriptorIndexingFeatures = {};
+    // descriptorIndexingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT;
 
     VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures = {};
     accelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
     //fix
     accelerationStructureFeatures.accelerationStructure = VK_TRUE;
 
-    VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracingPipelineFeatures = {};
-    raytracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-    //fix
-    raytracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
+    VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures = {};
 
-    raytracingPipelineFeatures.pNext = &accelerationStructureFeatures;
+    if (useray)
+    {
+        rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        rayQueryFeatures.rayQuery = VK_TRUE;
+        rayQueryFeatures.pNext = &accelerationStructureFeatures;
+    }
+//#ifdef USERAY
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracingPipelineFeatures = {};
+    if (!useray)
+    {
+        raytracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+        //fix
+        raytracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
+
+        raytracingPipelineFeatures.pNext = &accelerationStructureFeatures;
+    }
+//#endif
 
     VkPhysicalDeviceVulkan12Features vulkan12Features = {};
     vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -233,7 +264,10 @@ int main(int argc, char**argv) {
     vulkan12Features.runtimeDescriptorArray = VK_TRUE;
     vulkan12Features.runtimeDescriptorArray = VK_TRUE;                        // <--- ADD THIS LINE
     vulkan12Features.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE; // <--- ADD THIS LINE
-    vulkan12Features.pNext = &raytracingPipelineFeatures;
+    if(useray)
+        vulkan12Features.pNext = &rayQueryFeatures;
+    else
+        vulkan12Features.pNext = &raytracingPipelineFeatures;
 
     VkPhysicalDeviceFeatures2 features2 = {};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -291,7 +325,7 @@ int main(int argc, char**argv) {
 
     VkDescriptorPoolSize poolSize3 = {};
     poolSize3.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSize3.descriptorCount = 2;
+    poolSize3.descriptorCount = 3;
 
     poolSizes.push_back(poolSize3);
 
@@ -333,6 +367,8 @@ int main(int argc, char**argv) {
     layoutbindingAccelerationStructure.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     layoutbindingAccelerationStructure.descriptorCount = 1;
     layoutbindingAccelerationStructure.stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
+    if (useray)
+        layoutbindingAccelerationStructure.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     layoutbindings.push_back(layoutbindingAccelerationStructure);
 
@@ -341,6 +377,8 @@ int main(int argc, char**argv) {
     layoutbindingOuputImage.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     layoutbindingOuputImage.descriptorCount = 1;
     layoutbindingOuputImage.stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR;
+    if (useray)
+        layoutbindingOuputImage.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     layoutbindings.push_back(layoutbindingOuputImage);
 
@@ -349,6 +387,8 @@ int main(int argc, char**argv) {
     layoutbindingSceneBuffer.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     layoutbindingSceneBuffer.descriptorCount = 1;
     layoutbindingSceneBuffer.stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
+    if (useray)
+        layoutbindingSceneBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     layoutbindings.push_back(layoutbindingSceneBuffer);
 
@@ -357,6 +397,8 @@ int main(int argc, char**argv) {
     layoutbindingFacesBuffer.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     layoutbindingFacesBuffer.descriptorCount = 1;
     layoutbindingFacesBuffer.stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
+    if (useray)
+        layoutbindingFacesBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     layoutbindings.push_back(layoutbindingFacesBuffer);
 
@@ -365,6 +407,8 @@ int main(int argc, char**argv) {
     layoutbindingNormalBuffer.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     layoutbindingNormalBuffer.descriptorCount = 1;
     layoutbindingNormalBuffer.stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
+    if (useray)
+        layoutbindingNormalBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     layoutbindings.push_back(layoutbindingNormalBuffer);
 
@@ -373,8 +417,32 @@ int main(int argc, char**argv) {
     layoutbindingAABBPrimitiveBuffer.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     layoutbindingAABBPrimitiveBuffer.descriptorCount = 1;
     layoutbindingAABBPrimitiveBuffer.stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
+    if (useray)
+        layoutbindingAABBPrimitiveBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     layoutbindings.push_back(layoutbindingAABBPrimitiveBuffer);
+
+    // Binding 6: Instance Materials & Primitive Types (SSBO - Replaces SBT)
+    VkDescriptorSetLayoutBinding layoutbindingInstanceRecordsBuffer = {};
+    layoutbindingInstanceRecordsBuffer.binding = 6;
+    layoutbindingInstanceRecordsBuffer.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    layoutbindingInstanceRecordsBuffer.descriptorCount = 1;
+    layoutbindingInstanceRecordsBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    if (useray)
+        layoutbindingInstanceRecordsBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+    layoutbindings.push_back(layoutbindingInstanceRecordsBuffer);
+
+    if (useray)
+    {
+        layoutbindingAccelerationStructure.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        layoutbindingOuputImage.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        layoutbindingSceneBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        layoutbindingFacesBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        layoutbindingNormalBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        layoutbindingAABBPrimitiveBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        layoutbindingInstanceRecordsBuffer.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
 
     VkDescriptorSetLayoutCreateInfo layoutInfo = {};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -401,7 +469,7 @@ int main(int argc, char**argv) {
     VkDescriptorSet descriptorSet;
     vkAllocateDescriptorSets(device, &descriptorSetAllocInfo, &descriptorSet);
 
-    VkPipelineLayoutCreateInfo pipelineLayoutInfo ={};
+    VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipelineLayoutInfo.setLayoutCount = 1;
     pipelineLayoutInfo.pSetLayouts = &descriptorSetLayout;
@@ -412,10 +480,18 @@ int main(int argc, char**argv) {
         printf("vkCreatePipelineLayout failed\n");
     }
 
-    VkPipeline raytracingPipeline = rayTracing.createPipeline(pipelineLayout);
+    VkPipeline raytracingPipeline=VK_NULL_HANDLE;
+    if (useray)
+        raytracingPipeline = rayTracing.createComputeRayQueryPipeline(pipelineLayout);
 
-    const char* applicationName = "Vulkan Raytracing Example";
+    if(!useray)
+        raytracingPipeline = rayTracing.createPipeline(pipelineLayout);
 
+    /*const*/ char applicationName[256] = "Vulkan Raytracing Example";
+    if (useray)
+        strcat(applicationName, " : using ray query");
+    else
+        strcat(applicationName, " : using raytracing pipleine");
     VkSurfaceKHR surface;
 #ifdef WIN32
 
@@ -521,15 +597,21 @@ int main(int argc, char**argv) {
     }
 
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;;
-    
+
 #ifndef VSYNC
-    for (size_t presentModeIndex = 0; presentModeIndex < presentModes.size(); ++presentModeIndex) {
-        if (presentModes[presentModeIndex] == VK_PRESENT_MODE_MAILBOX_KHR) {
-            presentMode = presentModes[presentModeIndex];
-            break;
-        }
-        else if (presentModes[presentModeIndex] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
-            presentMode = presentModes[presentModeIndex];
+    if (argc >= 4)
+        vsyncon = atoi(argv[3]);
+    printf("vssync: %d\n", vsyncon);
+    if (!vsyncon)
+    {
+        for (size_t presentModeIndex = 0; presentModeIndex < presentModes.size(); ++presentModeIndex) {
+            if (presentModes[presentModeIndex] == VK_PRESENT_MODE_MAILBOX_KHR) {
+                presentMode = presentModes[presentModeIndex];
+                break;
+            }
+            else if (presentModes[presentModeIndex] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                presentMode = presentModes[presentModeIndex];
+            }
         }
     }
 #endif
@@ -600,6 +682,8 @@ int main(int argc, char**argv) {
     rayTracing.createSceneBuffer();
     rayTracing.updateSceneBuffer();
     rayTracing.createAABBPrimitiveBuffer();
+    if(useray)
+        rayTracing.createInstanceRecordsBuffer();
     rayTracing.updateAABBPrimitiveBuffer();
 
     VulkanImage offscreenImage = rayTracing.createOffscreenImage(surfaceFormat.format, swapExtent.width, swapExtent.height);
@@ -784,15 +868,28 @@ int main(int argc, char**argv) {
 
         vkCmdPipelineBarrier(commandBuffers[commandBufferIndex], VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &imageMemoryBarrier);
 
-        vkCmdBindPipeline(commandBuffers[commandBufferIndex], VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, raytracingPipeline);
-        vkCmdBindDescriptorSets(commandBuffers[commandBufferIndex], VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+        if (useray)
+        {
+            vkCmdBindPipeline(commandBuffers[commandBufferIndex], VK_PIPELINE_BIND_POINT_COMPUTE, raytracingPipeline);
+            vkCmdBindDescriptorSets(commandBuffers[commandBufferIndex], VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+            vkCmdDispatch(commandBuffers[commandBufferIndex], (WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
 
-        vkCmdTraceRaysKHR(commandBuffers[commandBufferIndex],
-                       &raygenStridedBufferRegion,
-                       &missStridedBufferRegion,
-                       &hitStridedBufferRegion,
-                       &callableStridedBufferRegion,
-                       WIDTH, HEIGHT, 1);
+        }
+        if (!useray)
+        {
+            vkCmdBindPipeline(commandBuffers[commandBufferIndex], VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, raytracingPipeline);
+            vkCmdBindDescriptorSets(commandBuffers[commandBufferIndex], VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+
+            vkCmdTraceRaysKHR(commandBuffers[commandBufferIndex],
+                &raygenStridedBufferRegion,
+                &missStridedBufferRegion,
+                &hitStridedBufferRegion,
+                &callableStridedBufferRegion,
+                WIDTH, HEIGHT, 1);
+        }
+        VkPipelineStageFlags srcStage = useray
+            ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+            : VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
 
         imageMemoryBarrier.srcAccessMask = 0;
         imageMemoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -812,7 +909,7 @@ int main(int argc, char**argv) {
         imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         imageMemoryBarrier.image = offscreenImage.handle;
         imageMemoryBarrier.subresourceRange = subresourceRange;
-        vkCmdPipelineBarrier(commandBuffers[commandBufferIndex], VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &imageMemoryBarrier);
+        vkCmdPipelineBarrier(commandBuffers[commandBufferIndex], srcStage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &imageMemoryBarrier);
 
         VkImageCopy copyRegion;
         copyRegion.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };

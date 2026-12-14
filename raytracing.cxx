@@ -1,3 +1,5 @@
+extern "C" int useray;
+
 #include "raytracing.hxx"
 
 #include <string.h>
@@ -186,6 +188,57 @@ void CRayTracing::createShader(VkShaderStageFlagBits type, std::string const& sh
     shaderStageInfo.pName = "main";
 
     m_shaderStages.push_back(shaderStageInfo);
+}
+
+void CRayTracing::createInstanceRecordsBuffer() {
+    std::vector<InstanceSBTReplacement> records;
+    records.reserve(1 + m_aabbs.size());
+
+    // Record 0: Triangle Plane (TLAS Instance 0)
+    InstanceSBTReplacement planeRec = {};
+    planeRec.material = m_planeMaterialCB;
+    planeRec.instance.instanceIndex = 0;
+    planeRec.instance.primitiveType = 0;
+    planeRec.instance.primitiveCategory = 0; // Triangle Plane
+    records.push_back(planeRec);
+
+    // Records 1..N: Procedural AABBs (TLAS Instances 1..N)
+    uint32_t offset = 0;
+    auto appendCategory = [&](uint32_t category, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i) {
+            InstanceSBTReplacement rec = {};
+            rec.material = m_aabbMaterialCB[offset + i];
+            rec.instance = m_aabbInstanceCB[offset + i];
+            rec.instance.primitiveCategory = category;
+            records.push_back(rec);
+        }
+        offset += count;
+        };
+
+    appendCategory(1, AnalyticPrimitive::Count);
+    appendCategory(2, VolumetricPrimitive::Count);
+    appendCategory(3, SignedDistancePrimitive::Count);
+
+    VkDeviceSize bufferSize = sizeof(InstanceSBTReplacement) * records.size();
+    m_instanceRecordsBuffer = m_helper.createBuffer(
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        bufferSize,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+    m_helper.copyToBuffer(m_instanceRecordsBuffer, records.data(), static_cast<uint32_t>(bufferSize));
+}
+
+VkPipeline CRayTracing::createComputeRayQueryPipeline(VkPipelineLayout pipelineLayout) {
+    m_shaderStages.clear();
+    createShader(VK_SHADER_STAGE_COMPUTE_BIT, "shader/rayquery.spv");
+
+    VkComputePipelineCreateInfo computePipelineInfo = {};
+    computePipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    computePipelineInfo.stage = m_shaderStages[0];
+    computePipelineInfo.layout = pipelineLayout;
+
+    VK_CHECK(vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &computePipelineInfo, nullptr, &m_raytracingPipeline));
+    return m_raytracingPipeline;
 }
 
 VkPipeline CRayTracing::createPipeline(VkPipelineLayout pipelineLayout) {
@@ -680,8 +733,35 @@ void CRayTracing::updateDescriptors(VkDescriptorSet descriptorSet) {
     sceneAABBPrimitiveBufferWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     sceneAABBPrimitiveBufferWrite.pBufferInfo = &descriptorAABBPrimitiveBufferInfo;
 
+    VkDescriptorBufferInfo descriptorInstanceRecordsInfo = {};
+    descriptorInstanceRecordsInfo.buffer = m_instanceRecordsBuffer.handle;
+    descriptorInstanceRecordsInfo.range = m_instanceRecordsBuffer.size;
+
+    VkWriteDescriptorSet instanceRecordsWrite = {};
+    instanceRecordsWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    instanceRecordsWrite.dstSet = descriptorSet;
+    instanceRecordsWrite.dstBinding = 6;
+    instanceRecordsWrite.dstArrayElement = 0;
+    instanceRecordsWrite.descriptorCount = 1;
+    instanceRecordsWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    instanceRecordsWrite.pBufferInfo = &descriptorInstanceRecordsInfo;
+
+    std::vector<VkWriteDescriptorSet> descriptorWritesray({
+    accelerationStructureWrite,
+    outputImageWrite,
+    sceneBufferWrite,
+    facesBufferWrite,
+    normalBufferWrite,
+    sceneAABBPrimitiveBufferWrite,
+    instanceRecordsWrite
+    
+        });
+    if(useray)
+        vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(descriptorWritesray.size()), descriptorWritesray.data(), 0, nullptr);
+
     std::vector<VkWriteDescriptorSet> descriptorWrites({accelerationStructureWrite, outputImageWrite, sceneBufferWrite, facesBufferWrite, normalBufferWrite, sceneAABBPrimitiveBufferWrite});
-    vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(descriptorWrites.size()), descriptorWrites.data(), 0, nullptr);
+    if(!useray)
+        vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(descriptorWrites.size()), descriptorWrites.data(), 0, nullptr);
 }
 
 void CRayTracing::createPrimitives() {
@@ -689,22 +769,27 @@ void CRayTracing::createPrimitives() {
 }
 
 void CRayTracing::createShaderStages() {
-    //createShader(VK_SHADER_STAGE_RAYGEN_BIT_NV, "shader/raygen_nv.spv");
-    //createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_NV, "shader/closest_hit_triangle_nv.spv");
-    //createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_NV, "shader/closest_hit_aabb_nv.spv");
-    //createShader(VK_SHADER_STAGE_MISS_BIT_NV, "shader/miss_nv.spv");
-    //createShader(VK_SHADER_STAGE_MISS_BIT_NV, "shader/miss_shadow_ray_nv.spv");
-    //createShader(VK_SHADER_STAGE_INTERSECTION_BIT_NV, "shader/intersection_analytic_nv.spv");
-    //createShader(VK_SHADER_STAGE_INTERSECTION_BIT_NV, "shader/intersection_volumetric_nv.spv");
-    //createShader(VK_SHADER_STAGE_INTERSECTION_BIT_NV, "shader/intersection_signed_distance_nv.spv");
-    createShader(VK_SHADER_STAGE_RAYGEN_BIT_KHR, "shader/raygen_ext.spv");
-    createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, "shader/closest_hit_triangle_ext.spv");
-    createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, "shader/closest_hit_aabb_ext.spv");
-    createShader(VK_SHADER_STAGE_MISS_BIT_KHR, "shader/miss_ext.spv");
-    createShader(VK_SHADER_STAGE_MISS_BIT_KHR, "shader/miss_shadow_ray_ext.spv");
-    createShader(VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "shader/intersection_analytic_ext.spv");
-    createShader(VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "shader/intersection_volumetric_ext.spv");
-    createShader(VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "shader/intersection_signed_distance_ext.spv");
+    if (useray) {
+        //createShader(VK_SHADER_STAGE_COMPUTE_BIT, "shader/rayquery.spv");
+    }
+    else {
+        //createShader(VK_SHADER_STAGE_RAYGEN_BIT_NV, "shader/raygen_nv.spv");
+        //createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_NV, "shader/closest_hit_triangle_nv.spv");
+        //createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_NV, "shader/closest_hit_aabb_nv.spv");
+        //createShader(VK_SHADER_STAGE_MISS_BIT_NV, "shader/miss_nv.spv");
+        //createShader(VK_SHADER_STAGE_MISS_BIT_NV, "shader/miss_shadow_ray_nv.spv");
+        //createShader(VK_SHADER_STAGE_INTERSECTION_BIT_NV, "shader/intersection_analytic_nv.spv");
+        //createShader(VK_SHADER_STAGE_INTERSECTION_BIT_NV, "shader/intersection_volumetric_nv.spv");
+        //createShader(VK_SHADER_STAGE_INTERSECTION_BIT_NV, "shader/intersection_signed_distance_nv.spv");
+        createShader(VK_SHADER_STAGE_RAYGEN_BIT_KHR, "shader/raygen_ext.spv");
+        createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, "shader/closest_hit_triangle_ext.spv");
+        createShader(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, "shader/closest_hit_aabb_ext.spv");
+        createShader(VK_SHADER_STAGE_MISS_BIT_KHR, "shader/miss_ext.spv");
+        createShader(VK_SHADER_STAGE_MISS_BIT_KHR, "shader/miss_shadow_ray_ext.spv");
+        createShader(VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "shader/intersection_analytic_ext.spv");
+        createShader(VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "shader/intersection_volumetric_ext.spv");
+        createShader(VK_SHADER_STAGE_INTERSECTION_BIT_KHR, "shader/intersection_signed_distance_ext.spv");
+    }
 }
 
 void CRayTracing::createRayGenShaderGroups() {
@@ -832,7 +917,8 @@ void CRayTracing::buildTriangleAccelerationStructure() {
     triangleGeometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
     triangleGeometry.pNext = nullptr;
     //fix 
-    triangleGeometry.flags = 0;//VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    //triangleGeometry.flags = 0;//VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    triangleGeometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
 
     triangleGeometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
     triangleGeometry.geometry = {};

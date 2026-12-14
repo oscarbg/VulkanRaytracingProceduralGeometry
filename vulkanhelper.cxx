@@ -7,6 +7,8 @@
 #include <dlfcn.h>
 #endif
 
+extern "C" int useray;
+
 #define DEFINE_VK_FUNCTION(name) \
 PFN_##name name = nullptr
 
@@ -161,6 +163,10 @@ DEFINE_VK_FUNCTION(vkGetRayTracingCaptureReplayShaderGroupHandlesKHR);
 DEFINE_VK_FUNCTION(vkGetRayTracingShaderGroupHandlesKHR);
 DEFINE_VK_FUNCTION(vkGetRayTracingShaderGroupStackSizeKHR);
 
+DEFINE_VK_FUNCTION(vkCreateComputePipelines);
+DEFINE_VK_FUNCTION(vkCmdDispatch);
+
+
 static void initVulkanDynamicLoadLibrary() {
 #if defined(WIN32)
     HMODULE vulkanLibrary = LoadLibrary("vulkan-1.dll");
@@ -289,13 +295,21 @@ void CVulkanHelper::initVulkanDeviceFunctions(VkDevice device) {
     INIT_VK_DEVICE_FUNCTION(vkGetDeviceAccelerationStructureCompatibilityKHR);
     INIT_VK_DEVICE_FUNCTION(vkWriteAccelerationStructuresPropertiesKHR);
 
-    INIT_VK_DEVICE_FUNCTION(vkCmdSetRayTracingPipelineStackSizeKHR);
-    INIT_VK_DEVICE_FUNCTION(vkCmdTraceRaysIndirectKHR);
-    INIT_VK_DEVICE_FUNCTION(vkCmdTraceRaysKHR);
-    INIT_VK_DEVICE_FUNCTION(vkCreateRayTracingPipelinesKHR);
-    INIT_VK_DEVICE_FUNCTION(vkGetRayTracingCaptureReplayShaderGroupHandlesKHR);
-    INIT_VK_DEVICE_FUNCTION(vkGetRayTracingShaderGroupHandlesKHR);
-    INIT_VK_DEVICE_FUNCTION(vkGetRayTracingShaderGroupStackSizeKHR);
+    if (!useray)
+    {
+        INIT_VK_DEVICE_FUNCTION(vkCmdSetRayTracingPipelineStackSizeKHR);
+        INIT_VK_DEVICE_FUNCTION(vkCmdTraceRaysIndirectKHR);
+        INIT_VK_DEVICE_FUNCTION(vkCmdTraceRaysKHR);
+        INIT_VK_DEVICE_FUNCTION(vkCreateRayTracingPipelinesKHR);
+        INIT_VK_DEVICE_FUNCTION(vkGetRayTracingCaptureReplayShaderGroupHandlesKHR);
+        INIT_VK_DEVICE_FUNCTION(vkGetRayTracingShaderGroupHandlesKHR);
+        INIT_VK_DEVICE_FUNCTION(vkGetRayTracingShaderGroupStackSizeKHR);
+    }
+    if (useray)
+    {
+        INIT_VK_DEVICE_FUNCTION(vkCreateComputePipelines);
+        INIT_VK_DEVICE_FUNCTION(vkCmdDispatch);
+    }
 }
 
 uint32_t CVulkanHelper::getMemoryType(VkMemoryRequirements& memoryRequirements,

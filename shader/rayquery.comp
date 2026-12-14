@@ -1,0 +1,562 @@
+#version 460 core
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT topLevelAS;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D outputImage;
+
+struct SceneConstantBuffer {
+    mat4x4 projectionToWorld;
+    vec4 cameraPosition;
+    vec4 lightPosition;
+    vec4 lightAmbientColor;
+    vec4 lightDiffuseColor;
+    float reflectance;
+    float elapsedTime;
+    float padding[2];
+};
+
+struct PrimitiveConstantBuffer {
+    vec4 albedo;
+    float reflectanceCoef;
+    float diffuseCoef;
+    float specularCoef;
+    float specularPower;
+    float stepScale;
+    float padding[3];
+};
+
+struct PrimitiveInstanceConstantBuffer {
+    uint instanceIndex;
+    uint primitiveType;
+    uint primitiveCategory; // 0 = Plane, 1 = Analytic, 2 = Volumetric, 3 = SDF
+    uint padding;
+};
+
+struct InstanceData {
+    PrimitiveConstantBuffer material;
+    PrimitiveInstanceConstantBuffer instance;
+};
+
+struct PrimitiveInstancePerFrameBuffer {
+    mat4x4 localSpaceToBottomLevelAS;
+    mat4x4 bottomLevelASToLocalSpace;
+};
+
+layout(set = 0, binding = 2, std140) uniform appData {
+    SceneConstantBuffer params;
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer FacesBuffer {
+    uvec4 faces[];
+} FacesArray;
+
+layout(set = 0, binding = 4, std430) readonly buffer NormalBuffer {
+    vec4 normals[];
+} NormalArray;
+
+layout(set = 0, binding = 5, std140) uniform instanceTransforms {
+    PrimitiveInstancePerFrameBuffer aabbPrimitiveAttribs[10];
+};
+
+layout(set = 0, binding = 6, std430) readonly buffer InstanceRecords {
+    InstanceData instances[];
+} instanceRecords;
+
+const vec4 kBackgroundColor = vec4(0.8f, 0.9f, 1.0f, 1.0f);
+const float kInShadowRadiance = 0.35f;
+
+struct Ray {
+    vec3 origin;
+    vec3 direction;
+};
+
+struct ProceduralPrimitiveAttributes {
+    vec3 normal;
+};
+
+struct Metaball {
+    vec3 center;
+    float radius;
+};
+
+// ============================================================================
+// Camera & Utility Math
+// ============================================================================
+
+Ray generateCameraRay(uvec2 index, in vec3 cameraPosition, in mat4x4 projectionToWorld) {
+    vec2 xy = vec2(index) + 0.5;
+    vec2 screenPos = xy / vec2(gl_NumWorkGroups.xy * gl_WorkGroupSize.xy) * 2.0 - 1.0;
+    screenPos.y = -screenPos.y;
+
+    vec4 world = projectionToWorld * vec4(screenPos, 0.0, 1.0);
+    world.xyz /= world.w;
+
+    Ray ray;
+    ray.origin = cameraPosition;
+    ray.direction = normalize(world.xyz - ray.origin);
+    return ray;
+}
+
+float calculateAnimationInterpolant(in float elapsedTime, in float cycleDuration) {
+    float curLinearCycleTime = mod(elapsedTime, cycleDuration) / cycleDuration;
+    curLinearCycleTime = (curLinearCycleTime <= 0.5) ? 2.0 * curLinearCycleTime : 1.0 - 2.0 * (curLinearCycleTime - 0.5);
+    return smoothstep(0.0, 1.0, curLinearCycleTime);
+}
+
+bool isInRange(in float val, in float minVal, in float maxVal) {
+    return (val >= minVal && val <= maxVal);
+}
+
+bool isCulled(in Ray ray, in vec3 hitSurfaceNormal, uint rayFlags) {
+    float rayDirectionNormalDot = dot(ray.direction, hitSurfaceNormal);
+    return (((rayFlags & gl_RayFlagsCullBackFacingTrianglesEXT) != 0) && (rayDirectionNormalDot > 0.0)) ||
+           (((rayFlags & gl_RayFlagsCullFrontFacingTrianglesEXT) != 0) && (rayDirectionNormalDot < 0.0));
+}
+
+bool isAValidHit(in Ray ray, in float thit, in vec3 hitSurfaceNormal, float tmin, float tmax, uint rayFlags) {
+    return isInRange(thit, tmin, tmax) && !isCulled(ray, hitSurfaceNormal, rayFlags);
+}
+
+void swap(inout float val0, inout float val1) {
+    float tmp = val0;
+    val0 = val1;
+    val1 = tmp;
+}
+
+Ray getRayInAABBPrimitiveLocalSpace(rayQueryEXT rq, uint instanceIndex) {
+    PrimitiveInstancePerFrameBuffer attr = aabbPrimitiveAttribs[instanceIndex];
+    vec3 objOrigin = rayQueryGetIntersectionObjectRayOriginEXT(rq, false);
+    vec3 objDir    = rayQueryGetIntersectionObjectRayDirectionEXT(rq, false);
+
+    Ray ray;
+    ray.origin    = (attr.bottomLevelASToLocalSpace * vec4(objOrigin, 1.0)).xyz;
+    ray.direction = (mat3x3(attr.bottomLevelASToLocalSpace) * objDir);
+    return ray;
+}
+
+// ============================================================================
+// 1. Analytic Primitives (AABB & Spheres)
+// ============================================================================
+
+bool solveQuadraticEqn(float a, float b, float c, out float x0, out float x1) {
+    float discr = b * b - 4.0 * a * c;
+    if (discr < 0.0) return false;
+    else if (discr == 0.0) x0 = x1 = -0.5 * b / a;
+    else {
+        float q = (b > 0.0) ? -0.5 * (b + sqrt(discr)) : -0.5 * (b - sqrt(discr));
+        x0 = q / a;
+        x1 = c / q;
+    }
+    if (x0 > x1) swap(x0, x1);
+    return true;
+}
+
+vec3 calculateNormalForARaySphereHit(in Ray ray, in float thit, vec3 center) {
+    return normalize((ray.origin + thit * ray.direction) - center);
+}
+
+bool solveRaySphereIntersectionEquation(in Ray ray, out float tmin, out float tmax, in vec3 center, in float radius) {
+    vec3 L = ray.origin - center;
+    float a = dot(ray.direction, ray.direction);
+    float b = 2.0 * dot(ray.direction, L);
+    float c = dot(L, L) - radius * radius;
+    return solveQuadraticEqn(a, b, c, tmin, tmax);
+}
+
+bool raySphereIntersectionTest(in Ray ray, out float thit, out float tmax, out ProceduralPrimitiveAttributes attr, in vec3 center, in float radius, float rayTmin, float rayTmax, uint rayFlags) {
+    float t0, t1;
+    if (!solveRaySphereIntersectionEquation(ray, t0, t1, center, radius)) return false;
+    tmax = t1;
+
+    if (t0 < rayTmin) {
+        if (t1 < rayTmin) return false;
+        attr.normal = calculateNormalForARaySphereHit(ray, t1, center);
+        if (isAValidHit(ray, t1, attr.normal, rayTmin, rayTmax, rayFlags)) { thit = t1; return true; }
+    } else {
+        attr.normal = calculateNormalForARaySphereHit(ray, t0, center);
+        if (isAValidHit(ray, t0, attr.normal, rayTmin, rayTmax, rayFlags)) { thit = t0; return true; }
+        attr.normal = calculateNormalForARaySphereHit(ray, t1, center);
+        if (isAValidHit(ray, t1, attr.normal, rayTmin, rayTmax, rayFlags)) { thit = t1; return true; }
+    }
+    return false;
+}
+
+bool raySpheresIntersectionTest(in Ray ray, out float thit, out ProceduralPrimitiveAttributes attr, float rayTmin, float rayTmax, uint rayFlags) {
+    const int N = 3;
+    vec3 centers[N] = { vec3(-0.3, -0.3, -0.3), vec3(0.1, 0.1, 0.4), vec3(0.35, 0.35, 0.0) };
+    float radii[N] = { 0.6, 0.3, 0.15 };
+    bool hitFound = false;
+    thit = rayTmax;
+
+    for (int i = 0; i < N; i++) {
+        float _thit, _tmax;
+        ProceduralPrimitiveAttributes _attr;
+        if (raySphereIntersectionTest(ray, _thit, _tmax, _attr, centers[i], radii[i], rayTmin, rayTmax, rayFlags)) {
+            if (_thit < thit) { thit = _thit; attr = _attr; hitFound = true; }
+        }
+    }
+    return hitFound;
+}
+
+bool rayAABBIntersectionTest(Ray ray, vec3 aabb[2], out float tmin, out float tmax, float rayTmin, float rayTmax) {
+    vec3 tmin3, tmax3;
+    ivec3 sign3 = ivec3(ray.direction.x > 0.0 ? 1 : 0, ray.direction.y > 0.0 ? 1 : 0, ray.direction.z > 0.0 ? 1 : 0);
+    tmin3.x = (aabb[1 - sign3.x].x - ray.origin.x) / ray.direction.x;
+    tmax3.x = (aabb[sign3.x].x - ray.origin.x) / ray.direction.x;
+    tmin3.y = (aabb[1 - sign3.y].y - ray.origin.y) / ray.direction.y;
+    tmax3.y = (aabb[sign3.y].y - ray.origin.y) / ray.direction.y;
+    tmin3.z = (aabb[1 - sign3.z].z - ray.origin.z) / ray.direction.z;
+    tmax3.z = (aabb[sign3.z].z - ray.origin.z) / ray.direction.z;
+
+    tmin = max(max(tmin3.x, tmin3.y), tmin3.z);
+    tmax = min(min(tmax3.x, tmax3.y), tmax3.z);
+    return tmax > tmin && tmax >= rayTmin && tmin <= rayTmax;
+}
+
+bool rayAABBIntersectionTest(Ray ray, vec3 aabb[2], out float thit, out ProceduralPrimitiveAttributes attr, float rayTmin, float rayTmax, uint rayFlags) {
+    float tmin, tmax;
+    if (rayAABBIntersectionTest(ray, aabb, tmin, tmax, rayTmin, rayTmax)) {
+        thit = tmin >= rayTmin ? tmin : tmax;
+        vec3 hitPosition = ray.origin + thit * ray.direction;
+        vec3 distanceToBounds[2] = { abs(aabb[0] - hitPosition), abs(aabb[1] - hitPosition) };
+
+        const float eps = 0.0001;
+        if (distanceToBounds[0].x < eps) attr.normal = vec3(-1.0, 0.0, 0.0);
+        else if (distanceToBounds[0].y < eps) attr.normal = vec3(0.0, -1.0, 0.0);
+        else if (distanceToBounds[0].z < eps) attr.normal = vec3(0.0, 0.0, -1.0);
+        else if (distanceToBounds[1].x < eps) attr.normal = vec3(1.0, 0.0, 0.0);
+        else if (distanceToBounds[1].y < eps) attr.normal = vec3(0.0, 1.0, 0.0);
+        else if (distanceToBounds[1].z < eps) attr.normal = vec3(0.0, 0.0, 1.0);
+
+        return isAValidHit(ray, thit, attr.normal, rayTmin, rayTmax, rayFlags);
+    }
+    return false;
+}
+
+bool rayAnalyticGeometryIntersectionTest(in Ray ray, in uint analyticPrimitiveType, out float thit, out ProceduralPrimitiveAttributes attr, float rayTmin, float rayTmax, uint rayFlags) {
+    vec3 aabb[2] = { vec3(-1.0), vec3(1.0) };
+    switch (analyticPrimitiveType) {
+        case 0: return rayAABBIntersectionTest(ray, aabb, thit, attr, rayTmin, rayTmax, rayFlags);
+        case 1: return raySpheresIntersectionTest(ray, thit, attr, rayTmin, rayTmax, rayFlags);
+        default: return false;
+    }
+}
+
+// ============================================================================
+// 2. Volumetric Primitives (Metaballs)
+// ============================================================================
+
+bool raySolidSphereIntersectionTest(in Ray ray, out float thit, out float tmax, in vec3 center, in float radius, float rayTmin, float rayTmax) {
+    float t0, t1;
+    if (!solveRaySphereIntersectionEquation(ray, t0, t1, center, radius)) return false;
+    thit = max(t0, rayTmin);
+    tmax = min(t1, rayTmax);
+    return true;
+}
+
+float calculateMetaballPotential(in vec3 position, in Metaball blob) {
+float dist = length(position - blob.center);
+if (dist <= blob.radius) {
+float d = blob.radius - dist;
+float r = blob.radius;
+return 6.0 * (d * d * d * d * d) / (r * r * r * r * r)
+- 15.0 * (d * d * d + d) / (r * r * r * r)
++ 10.0 * (d * d * d) / (r * r * r);
+}
+return 0.0;
+}
+float calculateMetaballsPotential(in vec3 position, in Metaball blobs[3]) {
+float sumFieldPotential = 0.0;
+for (uint j = 0; j < 3; j++) sumFieldPotential += calculateMetaballPotential(position, blobs[j]);
+return sumFieldPotential;
+}
+vec3 calculateMetaballsNormal(in vec3 position, in Metaball blobs[3]) {
+float e = 0.5773 * 0.00001;
+return normalize(vec3(
+calculateMetaballsPotential(position + vec3(-e, 0.0, 0.0), blobs) - calculateMetaballsPotential(position + vec3(e, 0.0, 0.0), blobs),
+calculateMetaballsPotential(position + vec3(0.0, -e, 0.0), blobs) - calculateMetaballsPotential(position + vec3(0.0, e, 0.0), blobs),
+calculateMetaballsPotential(position + vec3(0.0, 0.0, -e), blobs) - calculateMetaballsPotential(position + vec3(0.0, 0.0, e), blobs)));
+}
+void initializeAnimatedMetaballs(out Metaball blobs[3], in float elapsedTime, in float cycleDuration) {
+vec3 keyFrameCenters[3][2] = {
+{ vec3(-0.3, -0.3, -0.4), vec3(0.3, -0.3, 0.0) },
+{ vec3(0.0, -0.2, 0.5),   vec3(0.0, 0.4, 0.5) },
+{ vec3(0.4, 0.4, 0.4),    vec3(-0.4, 0.2, -0.4) }
+};
+float radii[3] = { 0.45, 0.55, 0.45 };
+float tAnimate = calculateAnimationInterpolant(elapsedTime, cycleDuration);
+for (uint j = 0; j < 3; j++) {
+blobs[j].center = mix(keyFrameCenters[j][0], keyFrameCenters[j][1], tAnimate);
+blobs[j].radius = 3.8 * radii[j];
+}
+}
+bool rayMetaballsIntersectionTest(in Ray ray, out float thit, out ProceduralPrimitiveAttributes attr, in float elapsedTime, float rayTmin, float rayTmax, uint rayFlags) {
+Metaball blobs[3];
+initializeAnimatedMetaballs(blobs, elapsedTime, 12.0);
+float tmin = (1.0 / 0.0);
+float tmax = -(1.0 / 0.0);
+for (uint i = 0; i < 3; i++) {
+float _thit, _tmax;
+if (raySolidSphereIntersectionTest(ray, _thit, _tmax, blobs[i].center, blobs[i].radius, rayTmin, rayTmax)) {
+tmin = min(_thit, tmin);
+tmax = max(_tmax, tmax);
+}
+}
+tmin = max(tmin, rayTmin);
+tmax = min(tmax, rayTmax);
+uint maxSteps = 128;
+float t = tmin;
+float minTStep = (tmax - tmin) / float(maxSteps);
+uint iStep = 0;
+while (iStep++ < maxSteps) {
+vec3 position = ray.origin + t * ray.direction;
+if (calculateMetaballsPotential(position, blobs) >= 0.25) {
+vec3 normal = calculateMetaballsNormal(position, blobs);
+if (isAValidHit(ray, t, normal, rayTmin, rayTmax, rayFlags)) {
+thit = t;
+attr.normal = normal;
+return true;
+}
+}
+t += minTStep;
+}
+return false;
+}
+// ============================================================================
+// 3. Signed Distance Primitives
+// ============================================================================
+float opS(float d1, float d2) { return max(d1, -d2); }
+float opI(float d1, float d2) { return max(d1, d2); }
+vec3 fmod(vec3 x, vec3 y) { return x - y * trunc(x / y); }
+vec3 opRep(vec3 p, vec3 c) { return fmod(p, c) - 0.5 * c; }
+vec3 opTwist(vec3 p) {
+float c = cos(3.0 * p.y);
+float s = sin(3.0 * p.y);
+mat2x2 m = mat2x2(c, -s, s, c);
+return vec3(p.xz * m, p.y);
+}
+float sdSphere(vec3 p, float s) { return length(p) - s; }
+float sdBox(vec3 p, vec3 b) { vec3 d = abs(p) - b; return min(max(d.x, max(d.y, d.z)), 0.0) + length(max(d, 0.0)); }
+float udRoundBox(vec3 p, vec3 b, float r) { return length(max(abs(p) - b, 0.0)) - r; }
+float sdTorus(vec3 p, vec2 t) { vec2 q = vec2(length(p.xz) - t.x, p.y); return length(q) - t.y; }
+float length_toPow2(vec3 p) { return dot(p, p); }
+float length_toPowNegative8(vec2 p) { p = p * p; p = p * p; p = p * p; return pow(p.x + p.y, 1.0 / 8.0); }
+float sdCylinder(vec3 p, vec2 h) { vec2 d = abs(vec2(length(p.xz), p.y)) - h; return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)); }
+float sdOctahedron(vec3 p, vec3 h) { return dot(vec2(max(abs(p.x), abs(p.z)), abs(p.y)), vec2(h.x, h.y)) - h.y * h.z; }
+float sdPyramid(vec3 p, vec3 h) { return opS(sdOctahedron(p, h), p.y); }
+float sdTorus82(vec3 p, vec2 t) { vec2 q = vec2(length(p.xz) - t.x, p.y); return length_toPowNegative8(q) - t.y; }
+float sdFractalPyramid(in vec3 position, vec3 h, in float scale) {
+float a = h.z * h.y / h.x;
+vec3 v1 = vec3(0.0, h.z, 0.0);
+vec3 v2 = vec3(-a, 0.0, a);
+vec3 v3 = vec3(a, 0.0, -a);
+vec3 v4 = vec3(a, 0.0, a);
+vec3 v5 = vec3(-a, 0.0, -a);
+int n = 0;
+for (n = 0; n < 4; n++) {
+float dist, d;
+vec3 v = v1; dist = length_toPow2(position - v1);
+d = length_toPow2(position - v2); if (d < dist) { v = v2; dist = d; }
+d = length_toPow2(position - v3); if (d < dist) { v = v3; dist = d; }
+d = length_toPow2(position - v4); if (d < dist) { v = v4; dist = d; }
+d = length_toPow2(position - v5); if (d < dist) { v = v5; dist = d; }
+position = scale * position - v * (scale - 1.0);
+}
+return sdPyramid(position, h) * pow(scale, float(-n));
+}
+float getDistanceFromSignedDistancePrimitive(in vec3 position, in uint signedDistancePrimitive) {
+switch (signedDistancePrimitive) {
+case 0: return opI(sdSphere(opRep(position + 1.0, vec3(2.0 / 4.0)), 0.65 / 4.0), sdBox(position, vec3(1.0)));
+case 1: return opS(opS(udRoundBox(position, vec3(0.75), 0.2), sdSphere(position, 1.20)), -sdSphere(position, 1.32));
+case 2: return sdTorus82(position, vec2(0.75, 0.15));
+case 3: return sdTorus(opTwist(position), vec2(0.6, 0.2));
+case 4: return opS(sdTorus82(position, vec2(0.60, 0.3)),
+sdCylinder(opRep(vec3(atan(position.x, position.z) / 6.2831, 1.0, 0.015 + 0.25 * length(position)) + 1.0,
+vec3(0.05, 1.0, 0.075)), vec2(0.02, 0.8)));
+case 5: return opI(sdCylinder(opRep(position + vec3(1.0), vec3(1.0, 2.0, 1.0)), vec2(0.3, 2.0)),
+sdBox(position + vec3(1.0), vec3(2.0)));
+case 6: return sdFractalPyramid(position + vec3(0.0, 1.0, 0.0), vec3(0.894, 0.447, 2.0), 2.0);
+default: return 0.0;
+}
+}
+vec3 sdCalculateNormal(in vec3 pos, in uint sdPrimitive) {
+vec2 e = vec2(1.0, -1.0) * 0.5773 * 0.0001;
+return normalize(
+e.xyy * getDistanceFromSignedDistancePrimitive(pos + e.xyy, sdPrimitive) +
+e.yyx * getDistanceFromSignedDistancePrimitive(pos + e.yyx, sdPrimitive) +
+e.yxy * getDistanceFromSignedDistancePrimitive(pos + e.yxy, sdPrimitive) +
+e.xxx * getDistanceFromSignedDistancePrimitive(pos + e.xxx, sdPrimitive));
+}
+bool raySignedDistancePrimitiveTest(in Ray ray, uint sdPrimitive, out float thit, out ProceduralPrimitiveAttributes attr, in float stepScale, float rayTmin, float rayTmax, uint rayFlags) {
+const float threshold = 0.0001;
+float t = rayTmin;
+const uint maxSteps = 512;
+uint i = 0;
+while (i++ < maxSteps && t <= rayTmax) {
+vec3 position = ray.origin + t * ray.direction;
+float distance = getDistanceFromSignedDistancePrimitive(position, sdPrimitive);
+if (distance <= threshold * t) {
+vec3 hitSurfaceNormal = sdCalculateNormal(position, sdPrimitive);
+if (isAValidHit(ray, t, hitSurfaceNormal, rayTmin, rayTmax, rayFlags)) {
+thit = t;
+attr.normal = hitSurfaceNormal;
+return true;
+}
+}
+t += stepScale * distance;
+}
+return false;
+}
+// ============================================================================
+// Procedural Candidate Dispatch & Shading
+// ============================================================================
+bool testProceduralCandidate(rayQueryEXT rq, uint rayFlags, out vec3 outWorldNormal, out float outThit) {
+uint tlasInstID = rayQueryGetIntersectionInstanceIdEXT(rq, false);
+InstanceData rec = instanceRecords.instances[tlasInstID];
+float rayTmin = rayQueryGetRayTMinEXT(rq);
+float rayTmax = rayQueryGetIntersectionTEXT(rq, true); // Current committed tMax
+Ray localRay  = getRayInAABBPrimitiveLocalSpace(rq, rec.instance.instanceIndex);
+ProceduralPrimitiveAttributes attr;
+bool hit = false;
+if (rec.instance.primitiveCategory == 1) {
+hit = rayAnalyticGeometryIntersectionTest(localRay, rec.instance.primitiveType, outThit, attr, rayTmin, rayTmax, rayFlags);
+} else if (rec.instance.primitiveCategory == 2) {
+hit = rayMetaballsIntersectionTest(localRay, outThit, attr, params.elapsedTime, rayTmin, rayTmax, rayFlags);
+} else if (rec.instance.primitiveCategory == 3) {
+hit = raySignedDistancePrimitiveTest(localRay, rec.instance.primitiveType, outThit, attr, rec.material.stepScale, rayTmin, rayTmax, rayFlags);
+}
+if (hit) {
+PrimitiveInstancePerFrameBuffer aabbAttribute = aabbPrimitiveAttribs[rec.instance.instanceIndex];
+mat4x3 objToWorld = rayQueryGetIntersectionObjectToWorldEXT(rq, false);
+vec3 n = mat3x3(aabbAttribute.localSpaceToBottomLevelAS) * attr.normal;
+outWorldNormal = normalize(n * mat3x3(objToWorld));
+}
+return hit;
+}
+vec2 texCoords(in vec3 position) { return position.xz; }
+void calculateRayDifferentials(out vec2 ddx_uv, out vec2 ddy_uv, in vec2 uv, in vec3 hitPosition, in vec3 surfaceNormal) {
+Ray ddx = generateCameraRay(gl_GlobalInvocationID.xy + uvec2(1, 0), params.cameraPosition.xyz, params.projectionToWorld);
+Ray ddy = generateCameraRay(gl_GlobalInvocationID.xy + uvec2(0, 1), params.cameraPosition.xyz, params.projectionToWorld);
+vec3 ddx_pos = ddx.origin - ddx.direction * dot(ddx.origin - hitPosition, surfaceNormal) / dot(ddx.direction, surfaceNormal);
+vec3 ddy_pos = ddy.origin - ddy.direction * dot(ddy.origin - hitPosition, surfaceNormal) / dot(ddy.direction, surfaceNormal);
+ddx_uv = texCoords(ddx_pos) - uv;
+ddy_uv = texCoords(ddy_pos) - uv;
+}
+float checkersTextureBoxFilter(in vec2 uv, in vec2 dpdx, in vec2 dpdy, in uint ratio) {
+vec2 w = max(abs(dpdx), abs(dpdy));
+vec2 a = uv + 0.5 * w;
+vec2 b = uv - 0.5 * w;
+vec2 i = (floor(a) + min(fract(a) * ratio, 1.0) - floor(b) - min(fract(b) * ratio, 1.0)) / (ratio * w);
+return (1.0 - i.x) * (1.0 - i.y);
+}
+float analyticalCheckersTexture(in vec3 hitPosition, in vec3 surfaceNormal) {
+vec2 ddx_uv, ddy_uv;
+vec2 uv = texCoords(hitPosition);
+calculateRayDifferentials(ddx_uv, ddy_uv, uv, hitPosition, surfaceNormal);
+return checkersTextureBoxFilter(uv, ddx_uv, ddy_uv, 50);
+}
+vec4 calculatePhongLighting(in vec3 hitPosition, in vec3 rayDir, in vec4 albedo, in vec3 normal, in bool isInShadow, in float diffuseCoeff, in float specularCoef, in float specularPower) {
+vec3 lightPosition = params.lightPosition.xyz;
+float shadowFactor = isInShadow ? kInShadowRadiance : 1.0;
+vec3 incidentLightRay = normalize(hitPosition - lightPosition);
+float kd = clamp(dot(-incidentLightRay, normal), 0.0, 1.0);
+vec4 diffuseColor = shadowFactor * diffuseCoeff * kd * params.lightDiffuseColor * albedo;
+vec4 specularColor = vec4(0.0);
+if (!isInShadow) {
+vec3 reflectedLightRay = normalize(reflect(incidentLightRay, normal));
+float ks = pow(clamp(dot(reflectedLightRay, normalize(-rayDir)), 0.0, 1.0), specularPower);
+specularColor = specularCoef * ks * vec4(1.0);
+}
+vec4 ambientColorMin = params.lightAmbientColor - 0.1;
+vec4 ambientColorMax = params.lightAmbientColor;
+float a = 1.0 - clamp(dot(normal, vec3(0.0, -1.0, 0.0)), 0.0, 1.0);
+vec4 ambientColor = albedo * mix(ambientColorMin, ambientColorMax, a);
+return ambientColor + diffuseColor + specularColor;
+}
+vec3 fresnelReflectanceSchlick(in vec3 I, in vec3 N, in vec3 f0) {
+float cosi = clamp(dot(-I, N), 0.0, 1.0);
+return f0 + (1.0 - f0) * pow(1.0 - cosi, 5.0);
+}
+bool traceShadowRay(vec3 origin, vec3 direction) {
+uint shadowFlags = gl_RayFlagsCullBackFacingTrianglesEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT;
+rayQueryEXT sq;
+rayQueryInitializeEXT(sq, topLevelAS, shadowFlags, 0xFF, origin, 0.001, direction, 10000.0);
+while (rayQueryProceedEXT(sq)) {
+if (rayQueryGetIntersectionTypeEXT(sq, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
+vec3 dummyNormal;
+float thit;
+if (testProceduralCandidate(sq, shadowFlags, dummyNormal, thit)) {
+rayQueryGenerateIntersectionEXT(sq, thit);
+}
+}
+}
+return rayQueryGetIntersectionTypeEXT(sq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+// ============================================================================
+// Main Compute Entry Point (Iterative Multi-Bounce Loop)
+// ============================================================================
+void main() {
+ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
+ivec2 imageSize  = imageSize(outputImage);
+if (pixelCoord.x >= imageSize.x || pixelCoord.y >= imageSize.y) {
+return;
+}
+Ray ray = generateCameraRay(gl_GlobalInvocationID.xy, params.cameraPosition.xyz, params.projectionToWorld);
+vec3 finalColor = vec3(0.0);
+vec3 throughput = vec3(1.0);
+float tmin = 0.0;
+for (uint bounce = 0; bounce < 4; ++bounce) {
+uint rayFlags = gl_RayFlagsCullBackFacingTrianglesEXT;
+rayQueryEXT rq;
+rayQueryInitializeEXT(rq, topLevelAS, rayFlags, 0xFF, ray.origin, tmin, ray.direction, 10000.0);
+vec3 committedProceduralNormal = vec3(0.0, 1.0, 0.0);
+while (rayQueryProceedEXT(rq)) {
+if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
+vec3 candidateNormal;
+float thit;
+if (testProceduralCandidate(rq, rayFlags, candidateNormal, thit)) {
+rayQueryGenerateIntersectionEXT(rq, thit);
+committedProceduralNormal = candidateNormal;
+}
+}
+}
+uint committedType = rayQueryGetIntersectionTypeEXT(rq, true);
+if (committedType == gl_RayQueryCommittedIntersectionNoneEXT) {
+finalColor += throughput * kBackgroundColor.rgb;
+break;
+}
+float hitT = rayQueryGetIntersectionTEXT(rq, true);
+vec3 hitPosition = ray.origin + hitT * ray.direction;
+uint instID = rayQueryGetIntersectionInstanceIdEXT(rq, true);
+InstanceData rec = instanceRecords.instances[instID];
+vec3 surfaceNormal;
+float checkers = 1.0;
+if (committedType == gl_RayQueryCommittedIntersectionTriangleEXT) {
+int primID = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+const uvec4 face = FacesArray.faces[primID];
+surfaceNormal = NormalArray.normals[int(face.x)].xyz;
+checkers = analyticalCheckersTexture(hitPosition, surfaceNormal);
+} else {
+surfaceNormal = committedProceduralNormal;
+}
+bool inShadow = traceShadowRay(hitPosition, normalize(params.lightPosition.xyz - hitPosition));
+vec4 phongColor = calculatePhongLighting(
+hitPosition, ray.direction, rec.material.albedo, surfaceNormal, inShadow,
+rec.material.diffuseCoef, rec.material.specularCoef, rec.material.specularPower
+);
+vec4 shadedColor = checkers * phongColor;
+shadedColor = mix(shadedColor, kBackgroundColor, 1.0 - exp(-0.000002 * hitT * hitT * hitT));
+finalColor += throughput * shadedColor.rgb;
+if (rec.material.reflectanceCoef <= 0.001) {
+break;
+}
+vec3 fresnelR = fresnelReflectanceSchlick(ray.direction, surfaceNormal, rec.material.albedo.xyz);
+throughput *= rec.material.reflectanceCoef * fresnelR;
+ray.origin = hitPosition;
+ray.direction = reflect(ray.direction, surfaceNormal);
+tmin = 0.001;
+}
+imageStore(outputImage, pixelCoord, vec4(finalColor, 1.0));
+}

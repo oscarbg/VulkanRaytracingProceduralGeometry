@@ -9,6 +9,7 @@
 #include "vulkanhelper.hxx"
 #include "raytracingscenedefines.hxx"
 
+
 struct BottomLevelAccelerationStructure {
     VulkanBuffer buffer;
     VkAccelerationStructureKHR handle;
@@ -22,6 +23,8 @@ public:
     void init();
     void initScene();
     VkPipeline createPipeline(VkPipelineLayout pipelineLayout);
+    void createInstanceRecordsBuffer();
+    VkPipeline createComputeRayQueryPipeline(VkPipelineLayout pipelineLayout);
     void createCommandBuffers();
     void createShader(VkShaderStageFlagBits type, std::string const& shader_source);
     void createShaderStages();
@@ -60,6 +63,9 @@ private:
     void createHitShaderTable();
 
 private:
+    VulkanBuffer m_instanceRecordsBuffer;
+    //bool useray = 0;
+
   VkInstance m_instance;
     VkDevice m_device;
     VkPhysicalDevice m_gpu;

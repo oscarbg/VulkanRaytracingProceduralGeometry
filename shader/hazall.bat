@@ -14,3 +14,4 @@ call haz miss_shadow_ray_ext.rmiss
 call haz miss_shadow_ray_nv.rmiss
 call haz raygen_ext.rgen
 call haz raygen_nv.rgen
+call haz rayquery.comp

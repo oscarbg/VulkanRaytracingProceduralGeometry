@@ -144,6 +144,14 @@ EXTERN_VK_FUNCTION(vkGetRayTracingCaptureReplayShaderGroupHandlesKHR);
 EXTERN_VK_FUNCTION(vkGetRayTracingShaderGroupHandlesKHR);
 EXTERN_VK_FUNCTION(vkGetRayTracingShaderGroupStackSizeKHR);
 
+EXTERN_VK_FUNCTION(vkCreateComputePipelines);
+EXTERN_VK_FUNCTION(vkCmdDispatch);
+//extern PFN_vkCreateComputePipelines vkCreateComputePipelines;
+//extern PFN_vkCmdDispatch vkCmdDispatch;
+
+//extern PFN_vkCreateComputePipelines vkCreateComputePipelines;
+//extern PFN_vkCmdDispatch vkCmdDispatch;
+
 struct VulkanBuffer {
     VkBuffer handle;
     VkDeviceMemory memory;
