@@ -174,7 +174,7 @@ vec4 traceRadianceRay(in Ray ray, in uint currentRayRecursionDepth) {
 	vec3 origin = ray.origin;
 	vec3 direction = ray.direction;
 
-	float tmin = 0;
+	float tmin = 0.001; // Prevents self-intersection on reflected rays
 	float tmax = 10000;
 
 	rayPayload.color = vec4(0.0, 0.0, 0.0, 0.0);
@@ -192,7 +192,7 @@ bool traceShadowRayAndReportIfHit(in Ray ray, in uint currentRayRecursionDepth) 
 
 	vec3 origin = ray.origin;
 	vec3 direction = ray.direction;
-	float tmin = 0;
+	float tmin = 0.001; // Prevents self-intersection on reflected rays
 	float tmax = 10000;
 
 	isHit = true;

@@ -22,7 +22,7 @@
 
 #define WIDTH 1280
 #define HEIGHT 720
-#define VSYNC
+//#define VSYNC
 
 uint32_t getMemoryType(VkPhysicalDeviceMemoryProperties& gpuMemProps, VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlags memoryProperties) {
     uint32_t memoryType = 0;
@@ -82,7 +82,7 @@ VkBool32 VKAPI_PTR debug_callback(
 }
 #endif
 
-int main() {
+int main(int argc, char**argv) {
 
     CVulkanHelper::initVulkan();
 
@@ -170,7 +170,10 @@ int main() {
     std::vector<VkPhysicalDevice> gpus(gpuCount);
     vkEnumeratePhysicalDevices(instance, &gpuCount, gpus.data());
 
-    gpu = gpus[0];
+    int gpuindex = 0;
+    if (argc == 2)
+        gpuindex=atoi(argv[1]);
+    gpu = gpus[gpuindex];
 
     uint32_t deviceLayerCount;
     vkEnumerateDeviceLayerProperties(gpu, &deviceLayerCount, nullptr);
@@ -212,19 +215,31 @@ int main() {
 
     VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures = {};
     accelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    //fix
+    accelerationStructureFeatures.accelerationStructure = VK_TRUE;
 
     VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracingPipelineFeatures = {};
     raytracingPipelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+    //fix
+    raytracingPipelineFeatures.rayTracingPipeline = VK_TRUE;
+
     raytracingPipelineFeatures.pNext = &accelerationStructureFeatures;
 
     VkPhysicalDeviceVulkan12Features vulkan12Features = {};
     vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    //fix
+    vulkan12Features.bufferDeviceAddress = VK_TRUE;
+    vulkan12Features.descriptorIndexing = VK_TRUE; // <--- ADD THIS LINE
+    vulkan12Features.runtimeDescriptorArray = VK_TRUE;
+    vulkan12Features.runtimeDescriptorArray = VK_TRUE;                        // <--- ADD THIS LINE
+    vulkan12Features.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE; // <--- ADD THIS LINE
     vulkan12Features.pNext = &raytracingPipelineFeatures;
 
     VkPhysicalDeviceFeatures2 features2 = {};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE; // <--- ADD THIS LINE
     features2.pNext = &vulkan12Features;
-    vkGetPhysicalDeviceFeatures2(gpu, &features2);
+    //vkGetPhysicalDeviceFeatures2(gpu, &features2);
 
     VkDeviceCreateInfo deviceCreateInfo = {};
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -647,7 +662,7 @@ int main() {
     cmdBufferAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmdBufferAllocInfo.commandBufferCount = static_cast<uint32_t>(commandBuffers.size());
     vkAllocateCommandBuffers(device, &cmdBufferAllocInfo, commandBuffers.data());
-
+/*
     VulkanBuffer raygenShaderGroup = rayTracing.getRayGenShaderGroups();
     VkStridedDeviceAddressRegionKHR raygenStridedBufferRegion = {};
     raygenStridedBufferRegion.deviceAddress = raygenShaderGroup.address;
@@ -669,7 +684,78 @@ int main() {
     hitStridedBufferRegion.size = (raytracingPipelineProperties.shaderGroupHandleSize + sizeof(PrimitiveConstantBuffer) + sizeof(PrimitiveInstanceConstantBuffer)) * 10;
 
     VkStridedDeviceAddressRegionKHR callableStridedBufferRegion = {};
+*/
+    //
+   /*onst uint32_t handleSize = raytracingPipelineProperties.shaderGroupHandleSize;
+    const uint32_t handleAlignment = raytracingPipelineProperties.shaderGroupHandleAlignment;
+    const uint32_t baseAlignment = raytracingPipelineProperties.shaderGroupBaseAlignment;
 
+    const uint32_t raygenStride = CVulkanHelper::alignTo(handleSize, handleAlignment);
+    const uint32_t raygenAlignment = CVulkanHelper::alignTo(raygenStride * 1, baseAlignment);
+
+    const uint32_t missStride = CVulkanHelper::alignTo(handleSize, handleAlignment);
+    const uint32_t missAlignment = CVulkanHelper::alignTo(missStride * 2, baseAlignment);
+
+    const uint32_t hitRecordStride = CVulkanHelper::alignTo(
+        handleSize + sizeof(PrimitiveConstantBuffer) + sizeof(PrimitiveInstanceConstantBuffer),
+        handleAlignment
+    );
+    const uint32_t hitRecordCount = 11; // 1 triangle plane + 10 procedural AABBs
+
+    VulkanBuffer raygenShaderGroup = rayTracing.getRayGenShaderGroups();
+
+    VkStridedDeviceAddressRegionKHR raygenStridedBufferRegion = {};
+    raygenStridedBufferRegion.deviceAddress = raygenShaderGroup.address;
+    raygenStridedBufferRegion.stride = raygenStride;
+    raygenStridedBufferRegion.size = raygenStride; // Must equal stride for raygen
+
+    VkStridedDeviceAddressRegionKHR missStridedBufferRegion = {};
+    missStridedBufferRegion.deviceAddress = raygenShaderGroup.address + raygenAlignment;
+    missStridedBufferRegion.stride = missStride;
+    missStridedBufferRegion.size = missStride * 2;
+
+    VkStridedDeviceAddressRegionKHR hitStridedBufferRegion = {};
+    hitStridedBufferRegion.deviceAddress = raygenShaderGroup.address + raygenAlignment + missAlignment;
+    hitStridedBufferRegion.stride = hitRecordStride;
+    hitStridedBufferRegion.size = hitRecordStride * hitRecordCount;
+
+    VkStridedDeviceAddressRegionKHR callableStridedBufferRegion = {};
+    */
+
+    const uint32_t handleSize = raytracingPipelineProperties.shaderGroupHandleSize;
+    const uint32_t handleAlignment = raytracingPipelineProperties.shaderGroupHandleAlignment;
+    const uint32_t baseAlignment = raytracingPipelineProperties.shaderGroupBaseAlignment;
+
+    const uint32_t raygenStride = CVulkanHelper::alignTo(handleSize, baseAlignment);
+    const uint32_t missStride = CVulkanHelper::alignTo(handleSize, handleAlignment);
+    const uint32_t hitStride = CVulkanHelper::alignTo(
+        handleSize + sizeof(PrimitiveConstantBuffer) + sizeof(PrimitiveInstanceConstantBuffer),
+        handleAlignment
+    );
+
+    VulkanBuffer raygenShaderGroup = rayTracing.getRayGenShaderGroups();
+    VulkanBuffer missShaderGroup = rayTracing.getMissShaderGroups();
+    VulkanBuffer hitShaderGroup = rayTracing.getHitShaderGroups();
+
+    VkStridedDeviceAddressRegionKHR raygenStridedBufferRegion = {};
+    raygenStridedBufferRegion.deviceAddress = raygenShaderGroup.address;
+    raygenStridedBufferRegion.stride = raygenStride;
+    raygenStridedBufferRegion.size = raygenStride;
+
+    VkStridedDeviceAddressRegionKHR missStridedBufferRegion = {};
+    missStridedBufferRegion.deviceAddress = missShaderGroup.address;
+    missStridedBufferRegion.stride = missStride;
+    missStridedBufferRegion.size = CVulkanHelper::alignTo(missStride * 2, baseAlignment);
+
+    VkStridedDeviceAddressRegionKHR hitStridedBufferRegion = {};
+    hitStridedBufferRegion.deviceAddress = hitShaderGroup.address;
+    hitStridedBufferRegion.stride = hitStride;
+    hitStridedBufferRegion.size = CVulkanHelper::alignTo(hitStride * 11, baseAlignment);
+
+    VkStridedDeviceAddressRegionKHR callableStridedBufferRegion = {};
+
+
+    //-------------
     for (size_t commandBufferIndex = 0; commandBufferIndex < commandBuffers.size(); ++commandBufferIndex) {
 
         VkCommandBufferBeginInfo beginInfo = {};
@@ -833,18 +919,27 @@ int main() {
         submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submitInfo.waitSemaphoreCount = 1;
         submitInfo.pWaitSemaphores = &imageAvailableSemaphores[frameIndex];
+        /*
+        submitInfo.pWaitSemaphores = &imageAvailableSemaphores[imageIndex];
+        //fix
+        //submitInfo.pWaitSemaphores = &imageAvailableSemaphores[frameIndex];
+        */
         submitInfo.pWaitDstStageMask = &waitStageMask;
         submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &commandBuffers[frameIndex];
+        //fix
+        submitInfo.pCommandBuffers = &commandBuffers[imageIndex];
+        //submitInfo.pCommandBuffers = &commandBuffers[frameIndex];
         submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = &renderFinishedSemaphores[frameIndex];
+        submitInfo.pSignalSemaphores = &renderFinishedSemaphores[imageIndex];
+        //submitInfo.pSignalSemaphores = &renderFinishedSemaphores[frameIndex];
 
         vkQueueSubmit(queue, 1, &submitInfo, fence);
 
         VkPresentInfoKHR presentInfo = {};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = &renderFinishedSemaphores[frameIndex];
+        presentInfo.pWaitSemaphores = &renderFinishedSemaphores[imageIndex];
+        //presentInfo.pWaitSemaphores = &renderFinishedSemaphores[frameIndex];
         presentInfo.swapchainCount = 1;
         presentInfo.pSwapchains = &swapchain;
         presentInfo.pImageIndices = &imageIndex;

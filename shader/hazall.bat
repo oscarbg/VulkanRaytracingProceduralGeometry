@@ -1,0 +1,16 @@
+call haz closest_hit_aabb_ext.rchit
+call haz closest_hit_aabb_nv.rchit
+call haz closest_hit_triangle_ext.rchit
+call haz closest_hit_triangle_nv.rchit
+call haz intersection_analytic_ext.rint
+call haz intersection_analytic_nv.rint
+call haz intersection_signed_distance_ext.rint
+call haz intersection_signed_distance_nv.rint
+call haz intersection_volumetric_ext.rint
+call haz intersection_volumetric_nv.rint
+call haz miss_ext.rmiss
+call haz miss_nv.rmiss
+call haz miss_shadow_ray_ext.rmiss
+call haz miss_shadow_ray_nv.rmiss
+call haz raygen_ext.rgen
+call haz raygen_nv.rgen

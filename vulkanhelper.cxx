@@ -258,7 +258,7 @@ void CVulkanHelper::initVulkanDeviceFunctions(VkDevice device) {
     INIT_VK_DEVICE_FUNCTION(vkAcquireNextImageKHR);
     INIT_VK_DEVICE_FUNCTION(vkQueuePresentKHR);
 
-
+    /*
     INIT_VK_DEVICE_FUNCTION(vkCreateAccelerationStructureNV);
     INIT_VK_DEVICE_FUNCTION(vkDestroyAccelerationStructureNV);
     INIT_VK_DEVICE_FUNCTION(vkGetAccelerationStructureMemoryRequirementsNV);
@@ -271,7 +271,7 @@ void CVulkanHelper::initVulkanDeviceFunctions(VkDevice device) {
     INIT_VK_DEVICE_FUNCTION(vkGetAccelerationStructureHandleNV);
     INIT_VK_DEVICE_FUNCTION(vkCmdWriteAccelerationStructuresPropertiesNV);
     INIT_VK_DEVICE_FUNCTION(vkCompileDeferredNV);
-
+    */
     INIT_VK_DEVICE_FUNCTION(vkBuildAccelerationStructuresKHR);
     INIT_VK_DEVICE_FUNCTION(vkCmdBuildAccelerationStructuresIndirectKHR);
     INIT_VK_DEVICE_FUNCTION(vkCmdBuildAccelerationStructuresKHR);

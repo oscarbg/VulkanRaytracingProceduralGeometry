@@ -99,6 +99,7 @@ EXTERN_VK_FUNCTION(vkQueuePresentKHR);
 /*
  * Vulkan NVIDIA Raytracing extension functions
  */
+/*
 EXTERN_VK_FUNCTION(vkCreateAccelerationStructureNV);
 EXTERN_VK_FUNCTION(vkDestroyAccelerationStructureNV);
 EXTERN_VK_FUNCTION(vkGetAccelerationStructureMemoryRequirementsNV);
@@ -111,7 +112,7 @@ EXTERN_VK_FUNCTION(vkGetRayTracingShaderGroupHandlesNV);
 EXTERN_VK_FUNCTION(vkGetAccelerationStructureHandleNV);
 EXTERN_VK_FUNCTION(vkCmdWriteAccelerationStructuresPropertiesNV);
 EXTERN_VK_FUNCTION(vkCompileDeferredNV);
-
+*/
 /*
  * Vulkan KHR Acceleration Structure extension functions
  */

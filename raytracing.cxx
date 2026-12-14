@@ -17,6 +17,14 @@ CRayTracing::CRayTracing(VkInstance instance, VkDevice device, VkPhysicalDevice 
 
 void CRayTracing::init() {
     vkGetPhysicalDeviceMemoryProperties(m_gpu, &m_gpuMemProps);
+
+    VkPhysicalDeviceProperties gpuProps = {};
+    vkGetPhysicalDeviceProperties(m_gpu, &gpuProps);
+    printf("Using GPU: %s (Vulkan %d.%d.%d)\n",
+        gpuProps.deviceName,
+        VK_VERSION_MAJOR(gpuProps.apiVersion),
+        VK_VERSION_MINOR(gpuProps.apiVersion),
+        VK_VERSION_PATCH(gpuProps.apiVersion));
 }
 
 void CRayTracing::initScene() {
@@ -204,7 +212,9 @@ VkPipeline CRayTracing::createPipeline(VkPipelineLayout pipelineLayout) {
 
     VkRayTracingPipelineCreateInfoKHR raytracingPipelineInfo = {};
     raytracingPipelineInfo.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
-    raytracingPipelineInfo.maxPipelineRayRecursionDepth = 1;
+    //fix
+    //raytracingPipelineInfo.maxPipelineRayRecursionDepth = 1;
+    raytracingPipelineInfo.maxPipelineRayRecursionDepth = std::min(5u, m_raytracingPipelineProperties.maxRayRecursionDepth);
     raytracingPipelineInfo.stageCount = static_cast<uint32_t>(m_shaderStages.size());
     raytracingPipelineInfo.pStages = m_shaderStages.data();
     raytracingPipelineInfo.groupCount = static_cast<uint32_t>(m_shaderGroups.size());
@@ -216,8 +226,8 @@ VkPipeline CRayTracing::createPipeline(VkPipelineLayout pipelineLayout) {
     vkCreateRayTracingPipelinesKHR(m_device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &raytracingPipelineInfo, nullptr, &m_raytracingPipeline);
 
     createRayGenShaderTable();
-    //createMissShaderTable();
-    //createHitShaderTable();
+    createMissShaderTable();
+    createHitShaderTable();
 
     return m_raytracingPipeline;
 }
@@ -234,6 +244,7 @@ VulkanBuffer CRayTracing::getHitShaderGroups() {
     return m_hitShaderGroupBuffer;
 }
 
+/*
 void CRayTracing::createRayGenShaderTable() {
     uint32_t raygenAlignment = CVulkanHelper::alignTo(m_raytracingPipelineProperties.shaderGroupHandleSize * m_rayGenShaderGroups.size(), m_raytracingPipelineProperties.shaderGroupBaseAlignment);
     uint32_t missAlignment = CVulkanHelper::alignTo(m_raytracingPipelineProperties.shaderGroupHandleSize * m_missShaderGroups.size(), m_raytracingPipelineProperties.shaderGroupBaseAlignment);
@@ -292,7 +303,84 @@ void CRayTracing::createRayGenShaderTable() {
 
     vkUnmapMemory(m_device, m_raygenShaderGroupBuffer.memory);
 }
+*/
 
+#if 0
+void CRayTracing::createRayGenShaderTable() {
+    const uint32_t handleSize = m_raytracingPipelineProperties.shaderGroupHandleSize;
+    const uint32_t handleAlignment = m_raytracingPipelineProperties.shaderGroupHandleAlignment;
+    const uint32_t baseAlignment = m_raytracingPipelineProperties.shaderGroupBaseAlignment;
+
+    const uint32_t raygenStride = CVulkanHelper::alignTo(handleSize, handleAlignment);
+    const uint32_t raygenSize = CVulkanHelper::alignTo(raygenStride * static_cast<uint32_t>(m_rayGenShaderGroups.size()), baseAlignment);
+
+    const uint32_t missStride = CVulkanHelper::alignTo(handleSize, handleAlignment);
+    const uint32_t missSize = CVulkanHelper::alignTo(missStride * static_cast<uint32_t>(m_missShaderGroups.size()), baseAlignment);
+
+    const uint32_t hitRecordStride = CVulkanHelper::alignTo(
+        handleSize + sizeof(PrimitiveConstantBuffer) + sizeof(PrimitiveInstanceConstantBuffer),
+        handleAlignment
+    );
+    const uint32_t hitGroupCount = 1 + static_cast<uint32_t>(m_aabbs.size()); // 1 plane + all AABBs
+    const uint32_t hitSize = hitRecordStride * hitGroupCount;
+
+    const VkDeviceSize bufferSize = raygenSize + missSize + hitSize;
+
+    m_raygenShaderGroupBuffer = m_helper.createBuffer(
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR,
+        bufferSize,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+
+    void* data = nullptr;
+    vkMapMemory(m_device, m_raygenShaderGroupBuffer.memory, 0, bufferSize, 0, &data);
+    memset(data, 0, bufferSize); // Zero-initialize padding bytes
+    uint8_t* baseMemory = static_cast<uint8_t*>(data);
+
+    // 1. RayGen records
+    uint8_t* mappedMemory = baseMemory;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_rayGenShaderGroups.size()); ++i) {
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(m_device, m_raytracingPipeline, i, 1, handleSize, mappedMemory + i * raygenStride));
+    }
+
+    // 2. Miss records (each entry spaced by missStride)
+    mappedMemory = baseMemory + raygenSize;
+    const uint32_t missGroupOffset = static_cast<uint32_t>(m_rayGenShaderGroups.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_missShaderGroups.size()); ++i) {
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(m_device, m_raytracingPipeline, missGroupOffset + i, 1, handleSize, mappedMemory + i * missStride));
+    }
+
+    // 3. Hit records (each entry spaced by hitRecordStride)
+    mappedMemory = baseMemory + raygenSize + missSize;
+    const uint32_t hitGroupOffset = missGroupOffset + static_cast<uint32_t>(m_missShaderGroups.size());
+
+    // Hit record 0: Triangle Plane
+    {
+        uint8_t* recordPtr = mappedMemory;
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(m_device, m_raytracingPipeline, hitGroupOffset + 0, 1, handleSize, recordPtr));
+        memcpy(recordPtr + handleSize, &m_planeMaterialCB, sizeof(PrimitiveConstantBuffer));
+        mappedMemory += hitRecordStride;
+    }
+
+    // Hit records 1..N: Procedural AABBs
+    auto writeProceduralRecords = [&](uint32_t shaderGroupSubIndex, uint32_t count, uint32_t& cbOffset) {
+        for (uint32_t index = 0; index < count; ++index) {
+            uint8_t* recordPtr = mappedMemory;
+            VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(m_device, m_raytracingPipeline, hitGroupOffset + shaderGroupSubIndex, 1, handleSize, recordPtr));
+            memcpy(recordPtr + handleSize, &m_aabbMaterialCB[cbOffset + index], sizeof(PrimitiveConstantBuffer));
+            memcpy(recordPtr + handleSize + sizeof(PrimitiveConstantBuffer), &m_aabbInstanceCB[cbOffset + index], sizeof(PrimitiveInstanceConstantBuffer));
+            mappedMemory += hitRecordStride;
+        }
+        cbOffset += count;
+        };
+
+    uint32_t cbOffset = 0;
+    writeProceduralRecords(1, AnalyticPrimitive::Count, cbOffset);
+    writeProceduralRecords(2, VolumetricPrimitive::Count, cbOffset);
+    writeProceduralRecords(3, SignedDistancePrimitive::Count, cbOffset);
+
+    vkUnmapMemory(m_device, m_raygenShaderGroupBuffer.memory);
+}
 void CRayTracing::createMissShaderTable() {
     VkDeviceSize bufferSize = m_raytracingPipelineProperties.shaderGroupHandleSize * m_missShaderGroups.size();
     m_missShaderGroupBuffer = m_helper.createBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR, bufferSize, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -333,6 +421,120 @@ void CRayTracing::createHitShaderTable() {
     //    mappedMemory += sizeof(PrimitiveInstanceConstantBuffer);
 
     //}
+    vkUnmapMemory(m_device, m_hitShaderGroupBuffer.memory);
+}
+#endif
+
+void CRayTracing::createRayGenShaderTable() {
+    const uint32_t handleSize = m_raytracingPipelineProperties.shaderGroupHandleSize;
+    const uint32_t baseAlignment = m_raytracingPipelineProperties.shaderGroupBaseAlignment;
+
+    // Vulkan spec requires raygen stride == size, aligned to shaderGroupBaseAlignment
+    const uint32_t raygenStride = CVulkanHelper::alignTo(handleSize, baseAlignment);
+    const VkDeviceSize bufferSize = raygenStride * static_cast<uint32_t>(m_rayGenShaderGroups.size());
+
+    m_raygenShaderGroupBuffer = m_helper.createBuffer(
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR,
+        bufferSize,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+
+    void* data = nullptr;
+    vkMapMemory(m_device, m_raygenShaderGroupBuffer.memory, 0, bufferSize, 0, &data);
+    memset(data, 0, bufferSize);
+    uint8_t* mappedMemory = static_cast<uint8_t*>(data);
+
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_rayGenShaderGroups.size()); ++i) {
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(
+            m_device, m_raytracingPipeline, i, 1, handleSize, mappedMemory + i * raygenStride));
+    }
+
+    vkUnmapMemory(m_device, m_raygenShaderGroupBuffer.memory);
+}
+
+void CRayTracing::createMissShaderTable() {
+    const uint32_t handleSize = m_raytracingPipelineProperties.shaderGroupHandleSize;
+    const uint32_t handleAlignment = m_raytracingPipelineProperties.shaderGroupHandleAlignment;
+    const uint32_t baseAlignment = m_raytracingPipelineProperties.shaderGroupBaseAlignment;
+
+    const uint32_t missStride = CVulkanHelper::alignTo(handleSize, handleAlignment);
+    const VkDeviceSize bufferSize = CVulkanHelper::alignTo(
+        missStride * static_cast<uint32_t>(m_missShaderGroups.size()),
+        baseAlignment
+    );
+
+    m_missShaderGroupBuffer = m_helper.createBuffer(
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR,
+        bufferSize,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+
+    void* data = nullptr;
+    vkMapMemory(m_device, m_missShaderGroupBuffer.memory, 0, bufferSize, 0, &data);
+    memset(data, 0, bufferSize);
+    uint8_t* mappedMemory = static_cast<uint8_t*>(data);
+
+    const uint32_t missGroupOffset = static_cast<uint32_t>(m_rayGenShaderGroups.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_missShaderGroups.size()); ++i) {
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(
+            m_device, m_raytracingPipeline, missGroupOffset + i, 1, handleSize, mappedMemory + i * missStride));
+    }
+
+    vkUnmapMemory(m_device, m_missShaderGroupBuffer.memory);
+}
+
+void CRayTracing::createHitShaderTable() {
+    const uint32_t handleSize = m_raytracingPipelineProperties.shaderGroupHandleSize;
+    const uint32_t handleAlignment = m_raytracingPipelineProperties.shaderGroupHandleAlignment;
+    const uint32_t baseAlignment = m_raytracingPipelineProperties.shaderGroupBaseAlignment;
+
+    const uint32_t hitRecordStride = CVulkanHelper::alignTo(
+        handleSize + sizeof(PrimitiveConstantBuffer) + sizeof(PrimitiveInstanceConstantBuffer),
+        handleAlignment
+    );
+    const uint32_t hitGroupCount = 1 + static_cast<uint32_t>(m_aabbs.size()); // 1 plane + all AABBs
+    const VkDeviceSize bufferSize = CVulkanHelper::alignTo(hitRecordStride * hitGroupCount, baseAlignment);
+
+    m_hitShaderGroupBuffer = m_helper.createBuffer(
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR,
+        bufferSize,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+
+    void* data = nullptr;
+    vkMapMemory(m_device, m_hitShaderGroupBuffer.memory, 0, bufferSize, 0, &data);
+    memset(data, 0, bufferSize);
+    uint8_t* mappedMemory = static_cast<uint8_t*>(data);
+
+    const uint32_t hitGroupOffset = static_cast<uint32_t>(m_rayGenShaderGroups.size() + m_missShaderGroups.size());
+
+    // Hit record 0: Triangle Plane
+    {
+        uint8_t* recordPtr = mappedMemory;
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(
+            m_device, m_raytracingPipeline, hitGroupOffset + 0, 1, handleSize, recordPtr));
+        memcpy(recordPtr + handleSize, &m_planeMaterialCB, sizeof(PrimitiveConstantBuffer));
+        mappedMemory += hitRecordStride;
+    }
+
+    // Hit records 1..N: Procedural AABBs
+    auto writeProceduralRecords = [&](uint32_t shaderGroupSubIndex, uint32_t count, uint32_t& cbOffset) {
+        for (uint32_t index = 0; index < count; ++index) {
+            uint8_t* recordPtr = mappedMemory;
+            VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(
+                m_device, m_raytracingPipeline, hitGroupOffset + shaderGroupSubIndex, 1, handleSize, recordPtr));
+            memcpy(recordPtr + handleSize, &m_aabbMaterialCB[cbOffset + index], sizeof(PrimitiveConstantBuffer));
+            memcpy(recordPtr + handleSize + sizeof(PrimitiveConstantBuffer), &m_aabbInstanceCB[cbOffset + index], sizeof(PrimitiveInstanceConstantBuffer));
+            mappedMemory += hitRecordStride;
+        }
+        cbOffset += count;
+        };
+
+    uint32_t cbOffset = 0;
+    writeProceduralRecords(1, AnalyticPrimitive::Count, cbOffset);
+    writeProceduralRecords(2, VolumetricPrimitive::Count, cbOffset);
+    writeProceduralRecords(3, SignedDistancePrimitive::Count, cbOffset);
+
     vkUnmapMemory(m_device, m_hitShaderGroupBuffer.memory);
 }
 
@@ -530,7 +732,9 @@ void CRayTracing::createMissShaderGroups() {
 
     m_missShaderGroups.push_back(missShaderGroupInfo);
 
-
+    //fix
+    missShaderGroupInfo = {};
+    missShaderGroupInfo.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
     missShaderGroupInfo.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
     missShaderGroupInfo.generalShader = 4;
     missShaderGroupInfo.closestHitShader = VK_SHADER_UNUSED_KHR;
@@ -627,7 +831,9 @@ void CRayTracing::buildTriangleAccelerationStructure() {
     VkAccelerationStructureGeometryKHR triangleGeometry = {};
     triangleGeometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
     triangleGeometry.pNext = nullptr;
-    triangleGeometry.flags = 0;
+    //fix 
+    triangleGeometry.flags = 0;//VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+
     triangleGeometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
     triangleGeometry.geometry = {};
     triangleGeometry.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
@@ -642,6 +848,9 @@ void CRayTracing::buildTriangleAccelerationStructure() {
     VkAccelerationStructureBuildGeometryInfoKHR triangleGeometryInfo = {};
     triangleGeometryInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
     triangleGeometryInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    //fix 
+    triangleGeometryInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+
     triangleGeometryInfo.geometryCount = 1;
     triangleGeometryInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     triangleGeometryInfo.pGeometries = &triangleGeometry;
@@ -672,6 +881,9 @@ void CRayTracing::buildTriangleAccelerationStructure() {
         VkAccelerationStructureBuildGeometryInfoKHR aabbGeometryInfo = {};
         aabbGeometryInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
         aabbGeometryInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        // <-- ADD THIS fix
+        aabbGeometryInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR; // <-- ADD THIS
+
         aabbGeometryInfo.geometryCount = 1;
         aabbGeometryInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
         aabbGeometryInfo.pGeometries = &aabbGeometries[index];
@@ -700,7 +912,10 @@ void CRayTracing::buildTriangleAccelerationStructure() {
 
     VkAccelerationStructureInstanceKHR triangleGeomInstance = {};
     memcpy(&triangleGeomInstance.transform.matrix, &triangleTransform, sizeof(triangleTransform));
-    triangleGeomInstance.mask = 1;
+    //fix
+    triangleGeomInstance.instanceCustomIndex = 0;
+    triangleGeomInstance.mask = 0xFF;
+    //triangleGeomInstance.mask = 1;
     triangleGeomInstance.instanceShaderBindingTableRecordOffset = 0;
     triangleGeomInstance.accelerationStructureReference = triangleAccStruct.gpuAddress;
 
@@ -741,6 +956,9 @@ void CRayTracing::buildTriangleAccelerationStructure() {
     VkAccelerationStructureBuildGeometryInfoKHR topAccelerationStructureGeometryInfo = {};
     topAccelerationStructureGeometryInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
     topAccelerationStructureGeometryInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    //fix
+    topAccelerationStructureGeometryInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR; // <-- ADD THIS
+
     topAccelerationStructureGeometryInfo.geometryCount = 1;
     topAccelerationStructureGeometryInfo.pGeometries = &topLevelGeometry;
 
@@ -887,7 +1105,13 @@ void CRayTracing::buildTriangleAccelerationStructure() {
     VK_CHECK(vkCreateFence(m_device, &fenceInfo, nullptr, &fence));
 
     VK_CHECK(vkQueueSubmit(m_queue, 1, &submitInfo, fence));
-    VK_CHECK(vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX));
+    //_CHECK(
+    //HECK(vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX));
+    VkResult res = vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
+    if (res != VK_SUCCESS) {
+        printf("vkWaitForFences failed with error: %d\n", res);
+        return;
+    }
 
     vkDestroyFence(m_device, fence, nullptr);
     vkFreeCommandBuffers(m_device, m_commandPool, 1, &cmdBuffer);
