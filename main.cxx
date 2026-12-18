@@ -2,7 +2,9 @@
 #include <string.h>
 #include <vector>
 #include <string>
+#ifndef __APPLE__
 #include <malloc.h>
+#endif
 #include <iostream>
 #include <sstream>
 #include <assert.h>
@@ -13,6 +15,8 @@
 #include <Windows.h>
 #elif defined(__linux__)
 #include <xcb/xcb.h>
+#elif defined(__APPLE__)
+#include "macos_window.h"
 #endif
 
 #include "vulkanhelper.hxx"
@@ -122,6 +126,9 @@ int main(int argc, char** argv) {
     enabledExtensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
     enabledExtensions.push_back(VK_KHR_XCB_SURFACE_EXTENSION_NAME);
+#elif defined(__APPLE__)
+    enabledExtensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
+    enabledExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
 #endif
 
 #ifdef _DEBUG
@@ -147,6 +154,9 @@ int main(int argc, char** argv) {
     VkInstanceCreateInfo instanceInfo = {};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instanceInfo.pApplicationInfo = &appInfo;
+#ifdef __APPLE__
+    instanceInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#endif    
     instanceInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
     instanceInfo.ppEnabledExtensionNames = enabledExtensions.data();
     instanceInfo.enabledLayerCount = static_cast<uint32_t>(enableValidationLayers.size());
@@ -558,6 +568,9 @@ int main(int argc, char** argv) {
     surfaceCreateInfo.connection = connection;
 
     vkCreateXcbSurfaceKHR(instance, &surfaceCreateInfo, nullptr, &surface);
+#elif defined(__APPLE__)
+    void* metalLayer = macosCreateWindowAndMetalLayer(applicationName, WIDTH, HEIGHT);
+    surface = macosCreateMetalSurface(instance, metalLayer);
 #endif
 
     VkBool32 queueSupported;
@@ -1000,6 +1013,10 @@ int main(int argc, char** argv) {
             }
             free(event);
         }
+#elif defined(__APPLE__)
+    if (!macosPollEvents()) {
+        running = false;
+    }
 #endif
         rayTracing.update();
 
@@ -1049,6 +1066,8 @@ int main(int argc, char** argv) {
 #ifdef WIN32
 #elif defined(__linux__)
     xcb_destroy_window(connection, window);
+#elif defined(__APPLE__)
+    macosDestroyWindow();
 #endif
 
     return 0;
