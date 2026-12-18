@@ -16,6 +16,8 @@
 #elif defined(__linux__)
 #include <xcb/xcb.h>
 #elif defined(__APPLE__)
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_METAL_EXT
 #include "macos_window.h"
 #endif
 

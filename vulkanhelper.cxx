@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>
 #endif
 
@@ -173,6 +173,9 @@ static void initVulkanDynamicLoadLibrary() {
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)GetProcAddress(vulkanLibrary, "vkGetInstanceProcAddr");
 #elif defined(__linux__)
     void* vulkanLibrary = dlopen("libvulkan.so", RTLD_NOW);
+    vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(vulkanLibrary, "vkGetInstanceProcAddr");
+#elif defined(__APPLE__)
+    void* vulkanLibrary = dlopen("libvulkan.dylib", RTLD_NOW);
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(vulkanLibrary, "vkGetInstanceProcAddr");
 #endif
 }

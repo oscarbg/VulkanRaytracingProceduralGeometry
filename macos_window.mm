@@ -1,6 +1,10 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
-#include <vulkan/vulkan_metal.h>
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_METAL_EXT
+#include "vulkanhelper.hxx"
+//#include <vulkan/vulkan.h>
+//#include <vulkan/vulkan_metal.h>
 #include "macos_window.h"
 
 @interface MacOSAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
