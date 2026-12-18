@@ -28,7 +28,7 @@
 static NSWindow* g_window = nil;
 static MacOSAppDelegate* g_appDelegate = nil;
 
-extern "C" void* macosCreateWindowAndMetalLayer(const char* title, uint32_t width, uint32_t height) {
+extern "C" void* macosCreateWindowAndMetalLayer(const char* title, uint32_t width, uint32_t height, bool vsync) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -50,6 +50,7 @@ extern "C" void* macosCreateWindowAndMetalLayer(const char* title, uint32_t widt
         [contentView setWantsLayer:YES];
         CAMetalLayer* metalLayer = [CAMetalLayer layer];
         metalLayer.contentsScale = [g_window backingScaleFactor];
+        metalLayer.displaySyncEnabled = vsync ? YES : NO; //NO; // <-- Uncaps FPS (VSync OFF on macOS)
         [contentView setLayer:metalLayer];
 
         [g_window makeKeyAndOrderFront:nil];

@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
 
     vkCreateXcbSurfaceKHR(instance, &surfaceCreateInfo, nullptr, &surface);
 #elif defined(__APPLE__)
-    void* metalLayer = macosCreateWindowAndMetalLayer(applicationName, WIDTH, HEIGHT);
+    void* metalLayer = macosCreateWindowAndMetalLayer(applicationName, WIDTH, HEIGHT,vsyncon != 0);
     surface = macosCreateMetalSurface(instance, metalLayer);
 #endif
 
@@ -628,6 +628,7 @@ int main(int argc, char** argv) {
                 presentMode = presentModes[presentModeIndex];
             }
         }
+        //presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
     }
 #endif
     
